@@ -1,36 +1,66 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# ShopWave
 
-## Getting Started
+E-commerce storefront demo with a pluggable payment gateway and realtime order status.
 
-First, run the development server:
+- **Stack**: Next.js 16 (App Router) · TypeScript · Tailwind CSS 4 · Prisma + SQLite · Zod
+- **Payments**: mock gateway behind a `PaymentGateway` interface, HMAC-signed webhooks
+- **Realtime**: server-sent events push order/payment status changes to the browser
+
+## Getting started
 
 ```bash
+npm install
+cp .env.example .env
+npm run db:push
+npm run db:seed
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open http://localhost:3000.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Flow
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. `/` — catalog, add products to the cart (cart lives in `localStorage`)
+2. `/checkout` — `POST /api/orders` validates the cart, reserves stock, creates an order plus a
+   gateway charge, and returns the gateway `redirectUrl`
+3. `/pay/[ref]` — mock hosted checkout page; picking an outcome schedules a signed webhook
+4. `/orders/[id]` — subscribes to `GET /api/orders/[id]/stream` (SSE) and flips from
+   *Waiting for payment* to the settled status when the webhook lands, without a refresh
 
-## Learn More
+Failed and expired payments release the reserved stock.
 
-To learn more about Next.js, take a look at the following resources:
+## Swapping in a real gateway
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+`src/lib/payments/types.ts` defines the contract:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```ts
+interface PaymentGateway {
+  createCharge(request: ChargeRequest): Promise<ChargeResult>;
+  verifySignature(rawBody: string, signature: string | null): boolean;
+  parseWebhook(rawBody: string): WebhookEvent;
+}
+```
 
-## Deploy on Vercel
+Implement it for Midtrans / Stripe / Xendit, export the instance as `paymentGateway`, and point the
+provider's webhook at `POST /api/payments/webhook`. Nothing else in the app touches the provider.
+`src/app/api/payments/[ref]/simulate` and `/pay/[ref]` exist only for the mock provider and can be
+deleted once a real one is wired up.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Scripts
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Script | Description |
+| --- | --- |
+| `npm run dev` | Dev server |
+| `npm run build` | `prisma generate` + production build |
+| `npm run lint` | ESLint |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run db:push` | Sync the Prisma schema to SQLite |
+| `npm run db:seed` | Load the demo catalog |
+| `npm run db:reset` | Reset the database and reseed |
+
+## Environment
+
+| Variable | Description |
+| --- | --- |
+| `DATABASE_URL` | Prisma connection string (`file:./dev.db`) |
+| `PAYMENT_WEBHOOK_SECRET` | Shared secret used to sign and verify webhook payloads |
